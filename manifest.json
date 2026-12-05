@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Udemy Lecture Downloader",
+  "version": "1.1.0",
+  "description": "Fetch lecture metadata and download authorized Udemy lectures.",
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "host_permissions": [
+    "https://www.udemy.com/*",
+    "https://*.udemy.com/*"
+  ],
+  "permissions": ["downloads", "storage"]
+}
