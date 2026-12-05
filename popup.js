@@ -3,6 +3,9 @@ function render(job) {
   const active = Boolean(job && (job.state === "running" || job.state === "paused"));
   const running = Boolean(job && job.state === "running");
   const paused = Boolean(job && job.state === "paused");
+  $("loadCourses").disabled = active;
+  $("course").disabled = active;
+  $("quality").disabled = active;
   $("start").style.display = active ? "none" : "block";
   $("pause").style.display = running ? "block" : "none";
   $("resume").style.display = paused ? "block" : "none";
