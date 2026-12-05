@@ -1,409 +1,210 @@
 # Udemy Lecture Downloader
 
-Chrome Extension Manifest V3 untuk mengambil daftar lecture dari Udemy dan mengunduh video lecture yang dapat diakses oleh akun pengguna.
+Chrome Extension Manifest V3 untuk mengunduh lecture Udemy yang memang dapat diakses oleh akun pengguna. Extension mengambil course dari akun yang sedang login, lalu mengunduh lecture satu per satu melalui service worker.
 
-> Gunakan hanya untuk course yang memang Anda miliki atau berhak akses. Extension ini tidak melewati CAPTCHA, Cloudflare Challenge, DRM, atau pembatasan akses Udemy.
+> Gunakan hanya untuk course yang Anda miliki atau berhak akses. Extension ini tidak melewati CAPTCHA, Cloudflare Challenge, DRM, atau pembatasan akses Udemy.
 
 ## Fitur
 
-- Input `courseId` melalui popup extension.
-- Mengambil judul course dari endpoint Udemy.
-- Mengambil daftar lecture secara pagination menggunakan `object.next`.
-- Mengambil `lectureId` dari `object.results[].id`.
-- Memilih kualitas video 720p atau 360p.
-- Mengambil URL video dari `asset.download_urls.Video[].file`.
-- Download satu video pada satu waktu.
-- Tidak lanjut ke lecture atau halaman pagination berikutnya sebelum download aktif berstatus `complete`.
-- Progress dan log tersimpan di `chrome.storage.local`.
-- Proses tetap dikelola oleh service worker ketika popup ditutup.
-- Tombol `Pause`, `Resume`, dan `Batalkan`.
-- Mendeteksi item download yang sudah berstatus `complete` di riwayat Chrome berdasarkan nama file, lalu melewatinya.
-- Nama file dibuat konsisten berdasarkan judul course, nomor lecture, dan `lectureId`.
+- Memuat daftar course milik akun melalui endpoint GraphQL Udemy.
+- Memilih course dari popup; tidak perlu memasukkan `courseId` secara manual.
+- Memilih kualitas `720p` atau `360p`.
+- Mengambil lecture secara pagination dan memprosesnya berurutan.
+- Mengunduh maksimal satu video pada satu waktu.
+- Pause, Resume, dan Batalkan dari popup.
+- Job dan log disimpan di `chrome.storage.local`; proses dikelola service worker sehingga popup boleh ditutup.
+- Melewati file yang berstatus `complete` di riwayat Chrome Downloads.
+- Melanjutkan job yang `cancelled` atau `error` jika course dan kualitas yang dipilih sama.
+- Menyimpan file ke subfolder berdasarkan judul course.
 
 ## Struktur File
 
 ```text
 .
-├── manifest.json    # Konfigurasi extension Manifest V3
+├── manifest.json    # Konfigurasi Manifest V3 dan permission
 ├── popup.html       # Tampilan popup
-├── popup.js         # Input, kontrol, dan tampilan progress
+├── popup.js         # Kontrol popup dan status job
 ├── background.js    # Service worker, API, queue, dan download
 └── README.md
-```
-
-Extension hanya membutuhkan empat file berikut:
-
-```text
-manifest.json
-popup.html
-popup.js
-background.js
 ```
 
 ## Persyaratan
 
 - Google Chrome atau Chromium yang mendukung Manifest V3.
-- Akun Udemy yang sudah login di Chrome.
+- Akun Udemy sudah login di Chrome dan masih memiliki sesi valid.
 - Akun memiliki akses sah ke course target.
-- Sesi login Chrome masih valid.
 - Koneksi internet.
 
-Extension menggunakan sesi login Chrome melalui:
+Manifest meminta host permission berikut:
 
-```javascript
-fetch(url, { credentials: "include" })
-```
+- `https://www.udemy.com/*`
+- `https://*.udemy.com/*`
 
+Serta permission Chrome `downloads` dan `storage`. Request API menggunakan sesi browser melalui `credentials: "include"`.
 
-## Instalasi Extension
+## Instalasi
 
-1. Simpan semua file extension dalam satu folder.
-2. Buka Chrome.
-3. Masuk ke:
-
-   ```text
-   chrome://extensions
-   ```
-
-4. Aktifkan **Developer mode**.
-5. Klik **Load unpacked**.
-6. Pilih folder yang berisi `manifest.json`.
-7. Pin extension jika ingin mudah dibuka dari toolbar.
-
-Setelah mengubah file extension, buka `chrome://extensions` dan klik **Reload** pada extension.
+1. Simpan `manifest.json`, `popup.html`, `popup.js`, dan `background.js` dalam satu folder.
+2. Buka `chrome://extensions`.
+3. Aktifkan **Developer mode**.
+4. Klik **Load unpacked**.
+5. Pilih folder yang berisi `manifest.json`.
+6. Pin extension bila diperlukan.
+7. Setelah mengubah file, klik **Reload** pada halaman `chrome://extensions`.
 
 ## Cara Menggunakan
 
-1. Pastikan sudah login ke `https://www.udemy.com/` pada Chrome.
+1. Login ke `https://www.udemy.com/` pada Chrome.
 2. Buka extension.
-3. Masukkan `courseId`, misalnya:
+3. Klik **Muat course saya**.
+4. Pilih course dari daftar.
+5. Pilih kualitas video: `720p` atau `360p`.
+6. Klik **Mulai download**.
+7. Biarkan Chrome memproses queue. Popup boleh ditutup dan dibuka kembali untuk melihat status.
 
-   ```text
-   3735470
-   ```
+Jika daftar course tidak muncul, periksa sesi login dan log pada popup. Daftar course dibaca dari maksimal 100 enrollment pada satu request.
 
-4. Pilih kualitas video:
-   - `720p` menggunakan `Video[0]`.
-   - `360p` menggunakan `Video[1]`.
-5. Klik **Mulai download**.
-6. Biarkan Chrome memproses queue.
-7. Popup boleh ditutup. Buka kembali extension untuk melihat status dan log.
+## Alur API
 
-## Cara Menemukan Course ID
+### Memuat course
 
-Course ID biasanya terdapat pada URL atau endpoint course Udemy. Contoh endpoint:
+Extension mengirim POST ke:
 
 ```text
-https://www.udemy.com/api-2.0/courses/3735470/
+https://www.udemy.com/api/2024-01/graphql/
 ```
 
-Pada contoh tersebut, `3735470` adalah `courseId`.
+Query mengambil `me.enrollments.courseEnrollments` dengan `page: 0` dan `pageSize: 100`, lalu menggunakan `course.id` dan `course.title` untuk pilihan pada popup.
 
-## Alur Kerja
+### Metadata course
 
-### 1. Mengambil metadata course
-
-Extension melakukan request:
+Saat job dimulai, extension mengambil:
 
 ```text
 GET https://www.udemy.com/api-2.0/courses/{courseId}/
 ```
 
-Kemudian mengambil:
+`object.title` digunakan sebagai judul dan nama folder course.
 
-```text
-object.title
-```
+### Daftar lecture
 
-Judul digunakan sebagai nama folder download setelah karakter yang tidak valid dibersihkan.
-
-### 2. Mengambil daftar lecture
-
-Request pertama:
+Request awal:
 
 ```text
 GET https://www.udemy.com/api-2.0/users/me/subscribed-courses/{courseId}/lectures/
 ```
 
-Extension membaca:
+Extension membaca `results[]`, `next`, dan `count`. URL `next` digunakan langsung setelah semua item pada halaman saat ini diproses.
 
-```text
-object.results[]
-object.next
-```
+### Detail lecture dan URL video
 
-Setiap:
-
-```text
-object.results[].id
-```
-
-diperlakukan sebagai `lectureId`.
-
-### 3. Mengambil detail lecture
-
-Untuk setiap lecture, extension melakukan request dengan field berikut:
-
-```text
-GET https://www.udemy.com/api-2.0/users/me/subscribed-courses/{courseId}/lectures/{lectureId}/?fields[lecture]=asset,description,download_url,is_free,last_watched_second&fields[asset]=asset_type,length,media_license_token,course_is_drmed,media_sources,captions,thumbnail_sprite,slides,slide_urls,download_urls,external_url&q=0.22342364271298698
-```
-
-Kemudian mengambil:
+Untuk setiap `results[].id`, extension meminta detail lecture dengan field asset dan download URL. URL video diambil dari:
 
 ```text
 object.asset.download_urls.Video[0].file  # 720p
 object.asset.download_urls.Video[1].file  # 360p
 ```
 
-Jika kualitas yang dipilih tidak tersedia, lecture dicatat sebagai dilewati.
+Jika indeks kualitas tidak tersedia, lecture dicatat sebagai dilewati. Ekstensi file diambil dari URL; jika tidak dapat dikenali, digunakan `.mp4`.
 
-### 4. Queue download satu per satu
+## Queue dan Progress
 
-Extension tidak memulai semua download sekaligus.
-
-Alurnya:
+Urutan proses:
 
 ```text
-Ambil satu lecture
+Muat satu halaman lecture
   ↓
-Ambil detail dan URL video
+Ambil detail lecture
   ↓
-Periksa file yang sudah selesai
+Periksa riwayat Chrome Downloads
   ↓
-Mulai satu download atau lewati file existing
+Download satu file atau lewati file existing
   ↓
-Tunggu chrome.downloads.onChanged = complete
+Tunggu status download complete
   ↓
-Lanjut ke lecture berikutnya
+Lanjutkan lecture berikutnya
   ↓
-Semua result halaman selesai?
-  ├─ Belum: proses result berikutnya
-  └─ Sudah: fetch object.next
+Ambil object.next jika masih tersedia
 ```
 
-`object.next` hanya diambil setelah semua lecture pada halaman sebelumnya selesai atau dilewati.
+State job yang digunakan:
 
-### 5. Melanjutkan pagination
+- `running`: queue aktif.
+- `paused`: download aktif dijeda dan lecture berikutnya tidak dimulai.
+- `done`: seluruh queue selesai.
+- `cancelled`: job dibatalkan, tetapi posisi tersimpan untuk dilanjutkan.
+- `error`: terjadi error API atau download terinterupsi.
 
-Jika halaman saat ini masih memiliki URL:
+Popup membaca status melalui pesan runtime `{ type: "status" }` dan me-refresh tampilan setiap detik.
+
+### Pause dan Resume
+
+`Pause` memanggil `chrome.downloads.pause(downloadId)` pada download aktif dan mengubah job menjadi `paused`. `Resume` memanggil `chrome.downloads.resume(downloadId)`, mengubah state menjadi `running`, lalu melanjutkan queue.
+
+### Batalkan dan lanjutkan
+
+`Batalkan` membatalkan download aktif, menyimpan state `cancelled`, serta mempertahankan posisi queue. Menekan **Mulai download** dengan course dan kualitas yang sama akan melanjutkan posisi tersimpan. Job aktif tidak dapat diganti sebelum dijeda atau dibatalkan.
+
+## Lokasi dan Nama File
+
+Chrome menentukan folder download utama. Extension mengirim relative path berikut:
 
 ```text
-object.next
-```
-
-URL tersebut digunakan langsung untuk halaman berikutnya. Proses kembali membaca `results[]` dan mengulang queue.
-
-Jika `object.next` bernilai `null` atau tidak ada, job berubah menjadi `done`.
-
-## Pause dan Resume
-
-Tombol `Pause` dan `Resume` berlaku untuk **seluruh queue**, bukan hanya status tampilan popup.
-
-### Pause
-
-- Mengubah job menjadi `paused`.
-- Menjeda download aktif melalui `chrome.downloads.pause(downloadId)`.
-- Mencegah lecture berikutnya dimulai.
-
-### Resume
-
-- Mengubah job menjadi `running`.
-- Melanjutkan download aktif melalui `chrome.downloads.resume(downloadId)`.
-- Setelah video selesai, queue melanjutkan lecture berikutnya.
-
-### Batalkan
-
-- Membatalkan download aktif jika ada.
-- Menghapus job tersimpan dari `chrome.storage.local`.
-
-Pause/resume bukan penyimpanan progress per-file di server Udemy. Progress yang dijeda adalah download Chrome yang sedang aktif.
-
-## Tracking Progress
-
-Status disimpan dalam object `job` pada `chrome.storage.local`.
-
-Informasi yang disimpan meliputi:
-
-- `state`: `running`, `paused`, `done`, atau `error`.
-- `courseId`.
-- Judul course.
-- Kualitas yang dipilih.
-- URL pagination berikutnya.
-- Posisi result pada halaman saat ini.
-- Nomor lecture.
-- Jumlah lecture selesai.
-- Download ID aktif.
-- Nama file aktif.
-- Log operasi.
-
-Popup membaca status melalui pesan:
-
-```text
-{ type: "status" }
-```
-
-dan melakukan refresh berkala agar status terbaru terlihat.
-
-## Pemeriksaan File Existing
-
-Sebelum download dimulai, extension memanggil:
-
-```javascript
-chrome.downloads.search({ filename })
-```
-
-Kemudian mencari item dengan kondisi:
-
-```text
-nama file cocok
-state === "complete"
-```
-
-Jika ditemukan, lecture dilewati dan dicatat:
-
-```text
-file sudah ada, dilewati.
-```
-
-### Batasan pemeriksaan file
-
-Chrome Extension API tidak memberikan akses bebas untuk menjalankan `file exists` langsung terhadap folder lokal. Karena itu, pemeriksaan menggunakan riwayat Downloads Chrome, bukan pemindaian filesystem mentah.
-
-Akibatnya:
-
-- File yang benar-benar ada tetapi tidak tercatat di riwayat Chrome mungkin tidak terdeteksi.
-- File yang pernah dihapus tetapi masih tercatat sebagai download complete dapat dianggap sudah ada.
-- Jika membutuhkan pemeriksaan folder lokal yang benar-benar akurat, diperlukan Native Messaging atau aplikasi pendamping dengan izin filesystem.
-
-Saat nama file belum ditemukan sebagai download complete, extension menggunakan:
-
-```javascript
-conflictAction: "overwrite"
-```
-
-Nilai `skip` bukan nilai valid untuk `chrome.downloads.download()`.
-
-## Lokasi File
-
-Chrome menentukan folder download utama. Extension mengirimkan relative path seperti:
-
-```text
-Judul Course/lecture-001-123456.mp4
-```
-
-Dengan demikian, file biasanya tersimpan di:
-
-```text
-Downloads/Judul Course/lecture-001-123456.mp4
-```
-
-Nama file memiliki format:
-
-```text
-lecture-{nomor tiga digit}-{lectureId}.{extension}
+Downloads/{Judul Course}/lecture-{nomor tiga digit}-{lectureId}.{extension}
 ```
 
 Contoh:
 
 ```text
-lecture-001-987654.mp4
-lecture-002-987655.mp4
+Downloads/JavaScript Dasar/lecture-001-987654.mp4
+Downloads/JavaScript Dasar/lecture-002-987655.mp4
 ```
 
-## Penanganan Error
+Karakter ilegal pada judul folder (`\\ / : * ? " < > |`) diganti dengan `_`, spasi berulang diringkas, dan judul kosong menjadi `lecture`.
 
-Jika API Udemy mengembalikan HTTP error, job masuk ke state `error` dan error dicatat pada log.
+## Pemeriksaan File Existing
 
-Jika download Chrome berstatus `interrupted`, job juga masuk ke state `error` dan tidak melanjutkan ke pagination berikutnya.
+Sebelum download, extension memanggil `chrome.downloads.search()` berdasarkan basename file. File dianggap sudah ada hanya jika item pada riwayat Downloads memiliki `state === "complete"` dan basename atau path-nya cocok. File tersebut dilewati dan `completed` tetap bertambah.
 
-Contoh penyebab error:
+Ini bukan pemeriksaan filesystem langsung. File yang dihapus tetapi masih tercatat di riwayat dapat dianggap sudah ada, sedangkan file yang tidak tercatat di riwayat mungkin tidak terdeteksi. Jika tidak ditemukan, download menggunakan `conflictAction: "overwrite"`.
 
-- Sesi login sudah kedaluwarsa.
+## Error dan Troubleshooting
+
+HTTP error dari Udemy atau download Chrome berstatus `interrupted` mengubah job menjadi `error` dan menulis pesan ke log. Penyebab umum:
+
+- Sesi login kedaluwarsa.
 - Akun tidak memiliki akses course.
-- URL download bertanda tangan sudah kedaluwarsa.
-- Cloudflare meminta verifikasi.
+- URL download bertanda tangan kedaluwarsa.
 - Koneksi terputus.
-- Kualitas video yang dipilih tidak tersedia.
-- API mengubah struktur respons.
+- Kualitas video tidak tersedia.
+- Struktur API Udemy berubah.
+- Cloudflare atau CAPTCHA meminta verifikasi.
 
-Untuk mencoba lagi setelah error, reload extension lalu mulai job baru. Jika job lama masih tersimpan dengan state `error`, memulai job baru akan menggantinya.
+Langkah pemeriksaan:
 
-## Cloudflare dan CAPTCHA
+1. Periksa `chrome://downloads`.
+2. Buka popup dan baca log.
+3. Pastikan sesi Udemy masih valid.
+4. Reload extension dari `chrome://extensions` bila service worker mengalami error.
+5. Gunakan **Batalkan**, lalu mulai kembali dengan course dan kualitas yang sama jika job tidak pulih.
 
-Extension tidak mencoba melewati atau mengakali:
+Extension tidak mengakali Cloudflare Challenge, CAPTCHA, Turnstile, DRM, atau pembatasan akses. Verifikasi harus diselesaikan secara manual pada browser dengan akun yang sah.
 
-- Cloudflare Challenge.
-- CAPTCHA.
-- Turnstile.
-- DRM.
-- Pembatasan akses.
+## Pemeriksaan Pengembangan
 
-Jika verifikasi muncul, selesaikan secara manual pada browser menggunakan akun yang sah. Extension tetap bergantung pada sesi login Chrome dan respons resmi Udemy.
-
-
-
-## Pengembangan dan Pemeriksaan
-
-Setelah mengubah JavaScript, periksa sintaks:
+Periksa sintaks JavaScript:
 
 ```bash
 node --check background.js
 node --check popup.js
 ```
 
-Periksa JSON manifest:
+Periksa manifest:
 
 ```bash
 node -e "JSON.parse(require('fs').readFileSync('manifest.json','utf8')); console.log('manifest valid')"
 ```
 
-Setelah perubahan, reload extension dari:
-
-```text
-chrome://extensions
-```
-
-## Troubleshooting
-
-### `Error ... conflictAction`
-
-Pastikan kode tidak menggunakan:
-
-```javascript
-conflictAction: "skip"
-```
-
-Nilai yang didukung Chrome hanya:
-
-```text
-overwrite
-prompt
-uniquify
-```
-
-### Status berhenti di `running`
-
-1. Buka `chrome://downloads`.
-2. Periksa apakah download masih berjalan, paused, atau interrupted.
-3. Buka popup extension dan lihat log.
-4. Reload extension jika service worker mengalami error.
-5. Jika job tidak dapat dipulihkan, gunakan `Batalkan`, lalu mulai ulang.
-
-### Popup ditutup dan progress tidak terlihat
-
-Popup hanya merupakan tampilan. Job utama disimpan oleh service worker dan `chrome.storage.local`. Buka kembali popup untuk mengambil status terbaru.
-
-### Lecture dilewati
-
-Periksa log. Lecture dapat dilewati jika:
-
-- URL kualitas terpilih tidak tersedia.
-- File dengan nama yang sama sudah tercatat complete di Chrome Downloads.
-
-### Download terkena Cloudflare atau gagal
-
-Pastikan sesi Chrome masih login dan verifikasi Cloudflare diselesaikan secara manual. Jangan gunakan extension untuk melewati kontrol akses.
-
 ## Lisensi dan Penggunaan
 
-Project ini adalah alat lokal untuk membantu pengelolaan download content yang memang boleh diakses oleh pengguna. Pengguna bertanggung jawab atas kepatuhan terhadap Terms of Service Udemy, hak cipta, lisensi course, dan hukum yang berlaku.
+Project ini adalah alat lokal untuk membantu mengelola download content yang memang boleh diakses pengguna. Pengguna bertanggung jawab atas Terms of Service Udemy, hak cipta, lisensi course, dan hukum yang berlaku.
