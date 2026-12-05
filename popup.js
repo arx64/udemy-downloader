@@ -1,10 +1,12 @@
 const $ = (id) => document.getElementById(id);
 function render(job) {
-  const active = job && ["running", "paused"].includes(job.state);
-  $("start").hidden = Boolean(active);
-  $("pause").hidden = !active || job.state !== "running";
-  $("resume").hidden = !active || job.state !== "paused";
-  $("cancel").hidden = !active;
+  const active = Boolean(job && (job.state === "running" || job.state === "paused"));
+  const running = Boolean(job && job.state === "running");
+  const paused = Boolean(job && job.state === "paused");
+  $("start").style.display = active ? "none" : "block";
+  $("pause").style.display = running ? "block" : "none";
+  $("resume").style.display = paused ? "block" : "none";
+  $("cancel").style.display = active ? "block" : "none";
   if (!job) { $("status").textContent = "Belum ada job."; return; }
   $("status").textContent = `Status: ${job.state}\nProgress: ${job.completed}/${job.total ?? "?"}${job.activeFilename ? `\nAktif: ${job.activeFilename}` : ""}\n\n${(job.logs || []).join("\n")}`;
 }
